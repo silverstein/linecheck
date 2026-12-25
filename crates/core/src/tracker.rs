@@ -112,6 +112,8 @@ pub struct TrackUpdate {
     /// Timeline index to highlight (a main sentence, or the selected branch
     /// option's first sentence while in a branch).
     pub timeline_index: usize,
+    /// 0-based display-word index inside the active sentence, when aligned.
+    pub word_index: Option<usize>,
     /// True when this came from a final (vs a partial preview).
     pub committed: bool,
     /// True when this update is real alignment evidence (confident match,
@@ -345,6 +347,7 @@ impl ScriptTracker {
             return TrackUpdate {
                 sentence_index: 0,
                 timeline_index: 0,
+                word_index: None,
                 committed: update.is_final,
                 matched: false,
                 confidence: 0.0,
@@ -402,6 +405,11 @@ impl ScriptTracker {
         // committed + MAX_ADVANCE.
         let prev = self.committed.max(self.preview);
         let result = self.engine.align(text);
+        let word_index = if result.matched && self.engine.position() <= prev + MAX_ADVANCE {
+            result.word_index
+        } else {
+            None
+        };
         // Cap the forward jump so one false match can't fling the cursor far.
         if self.engine.position() > prev + MAX_ADVANCE {
             self.engine.set_position(prev + MAX_ADVANCE);
@@ -428,6 +436,7 @@ impl ScriptTracker {
         } else {
             0.0
         };
+        update.word_index = if update.matched { word_index } else { None };
         update
     }
 
@@ -460,6 +469,7 @@ impl ScriptTracker {
                         .get(self.preview)
                         .copied()
                         .unwrap_or(0),
+                    word_index: None,
                     committed: false,
                     matched: false,
                     confidence: 0.0,
@@ -511,6 +521,11 @@ impl ScriptTracker {
             Some(&branch) => Mode::AwaitingBranch { branch },
             None => Mode::Linear,
         };
+        let word_index = if result.matched && result.position == self.preview {
+            result.word_index
+        } else {
+            None
+        };
         let timeline_index = self
             .main_to_timeline
             .get(self.preview)
@@ -519,6 +534,7 @@ impl ScriptTracker {
         TrackUpdate {
             sentence_index: self.preview,
             timeline_index,
+            word_index,
             committed: false,
             // Surface the peek's match result: a confident partial IS evidence
             // the sentence was spoken. With a partials-only provider this is the
@@ -590,6 +606,7 @@ impl ScriptTracker {
         self.mode = Mode::Linear;
         self.commit_linear();
         let mut u = self.committed_update(true, None);
+        u.word_index = Some(hit.word_index);
         u.relocated = true;
         Some(u)
     }
@@ -717,13 +734,15 @@ impl ScriptTracker {
         self.committed_state = TrackState::InBranch {
             option_label: label.clone(),
         };
-        Some(self.committed_update(
+        let mut u = self.committed_update(
             true,
             Some(BranchChoice {
                 question,
                 option_label: label,
             }),
-        ))
+        );
+        u.word_index = Some(hit.word_index);
+        Some(u)
     }
 
     /// Inside a selected option: follow the reader through its sentences
@@ -775,6 +794,7 @@ impl ScriptTracker {
         let opt = &mut self.branches[branch].options[option];
         let peek = opt.engine.as_ref().map(|e| e.peek(text));
         let matched = peek.as_ref().is_some_and(|r| r.matched);
+        let mut word_index = None;
         if let Some(r) = peek.filter(|r| r.matched) {
             let capped = r.position.min(self.option_pos + MAX_ADVANCE);
             if capped > self.option_pos {
@@ -782,6 +802,9 @@ impl ScriptTracker {
                 if let Some(e) = opt.engine.as_mut() {
                     e.set_position(capped);
                 }
+            }
+            if r.position == self.option_pos {
+                word_index = r.word_index;
             }
         }
         self.committed_timeline = opt
@@ -793,6 +816,7 @@ impl ScriptTracker {
             option_label: opt.label.clone(),
         };
         let mut u = self.committed_update(matched, None);
+        u.word_index = word_index;
         u.committed = is_final;
         u
     }
@@ -887,6 +911,7 @@ impl ScriptTracker {
         TrackUpdate {
             sentence_index: self.committed,
             timeline_index: self.committed_timeline,
+            word_index: None,
             committed: true,
             matched,
             confidence: if matched { 1.0 } else { 0.0 },

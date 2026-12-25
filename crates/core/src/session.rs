@@ -641,6 +641,7 @@ mod tests {
         let partial = |timeline, state| TrackUpdate {
             sentence_index: 0,
             timeline_index: timeline,
+            word_index: None,
             committed: false,
             matched: true,
             confidence: 1.0,
@@ -675,6 +676,7 @@ mod tests {
         let up = |i: usize, state: TrackState, matched: bool| TrackUpdate {
             sentence_index: i,
             timeline_index: i + 1,
+            word_index: None,
             committed: true,
             matched,
             confidence: 1.0,

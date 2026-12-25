@@ -33,9 +33,10 @@
 
 <div class="start-bar" id="startBar">
   <button class="btn-primary" id="btnStart">Start Session</button>
-  <span class="hint setup-hint"><span class="cue-mini">&#9656;</span> is your reading line : put it just under your camera<br><kbd>[</kbd> <kbd>]</kbd> move &middot; <kbd>,</kbd> <kbd>.</kbd> width &middot; <kbd>+</kbd> <kbd>&minus;</kbd> size &middot; <kbd>Space</kbd> start &middot; <kbd>H</kbd> shortcuts</span>
+  <span class="hint setup-hint"><span class="cue-mini">&#9656;</span> is your reading line : put it just under your camera<br><kbd>[</kbd> <kbd>]</kbd> move &middot; <kbd>,</kbd> <kbd>.</kbd> width &middot; <kbd>+</kbd> <kbd>&minus;</kbd> size &middot; <kbd>E</kbd> edit &middot; <kbd>Space</kbd> start &middot; <kbd>H</kbd> shortcuts</span>
   <div style="flex:1"></div>
   <span class="hint" title="Microphone and speech permissions are checked when you start.">On-device speech</span>
+  <button class="btn-ghost" id="btnEdit" style="padding:8px 14px">Edit</button>
   <button class="btn-ghost" id="btnClose" style="padding:8px 14px">Close</button>
 </div>
 
@@ -83,6 +84,23 @@
 
 <div class="overlay" id="doneOverlay" role="dialog" aria-modal="true" aria-labelledby="reportTitle"><div class="card" id="doneCard" tabindex="-1"></div></div>
 
+<div class="help" id="editorOverlay" role="dialog" aria-modal="true" aria-labelledby="editorTitle">
+  <div class="editor-card" id="editorCard" tabindex="-1">
+    <div class="editor-head">
+      <h3 id="editorTitle">Edit script</h3>
+      <button class="btn-ghost" id="btnEditorClear" style="padding:5px 12px;font-size:12px">Clear</button>
+    </div>
+    <textarea class="editor-area" id="editorArea" spellcheck="false" placeholder="Paste or edit your .script.md here..."></textarea>
+    <div class="editor-foot">
+      <span class="editor-meta" id="editorMeta">No words yet</span>
+      <div class="editor-actions">
+        <button class="btn-ghost" id="btnEditorCancel" style="padding:8px 14px">Cancel</button>
+        <button class="btn-primary" id="btnEditorSave" style="padding:8px 18px">Use script</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="help" id="helpOverlay" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
   <div class="help-card" id="helpCard" tabindex="-1">
     <div class="dialog-heading"><h2 id="helpTitle">Shortcuts &amp; options</h2><button class="btn-ghost" id="btnHelpClose" aria-label="Close shortcuts and options">Close</button></div>
@@ -91,10 +109,13 @@
       <tr><td>[ / ]</td><td>Move the reading line up / down (keep it just under your camera)</td></tr>
       <tr><td>, / .</td><td>Narrower / wider text column</td></tr>
       <tr><td>+ / -</td><td>Font size</td></tr>
+      <tr><td>W</td><td>Toggle word-level highlight inside the current sentence</td></tr>
+      <tr><td>X / V</td><td>Mirror horizontally / flip vertically (for teleprompter glass)</td></tr>
     </table>
     <h3 style="margin-top:18px">Moving around</h3>
     <table>
-      <tr><td>&#x2191; &#x2193;</td><td>Previous / Next sentence</td></tr>
+      <tr><td>&#x2191; &#x2193; / &#x2190; &#x2192; / PgUp PgDn</td><td>Previous / Next sentence (works with clickers &amp; pedals)</td></tr>
+      <tr><td>Home</td><td>Jump to top</td></tr>
       <tr><td>Click a line</td><td>Make it the current line</td></tr>
       <tr><td>1 &ndash; 9</td><td>Jump to section</td></tr>
       <tr><td>Tab / Enter</td><td>Focus controls / activate the focused control</td></tr>
@@ -102,6 +123,7 @@
     <h3 style="margin-top:18px">Session</h3>
     <table>
       <tr><td>Space</td><td>Start / Pause / Resume</td></tr>
+      <tr><td>E</td><td>Edit script inline (before starting)</td></tr>
       <tr><td>Esc</td><td>End session (or click End)</td></tr>
       <tr><td>&#8984;O / &#8984;V</td><td>Open file / Paste script</td></tr>
       <tr><td>H</td><td>This help</td></tr>
@@ -109,6 +131,9 @@
     </table>
     <h3 style="margin-top:22px">Session options</h3>
     <label class="opt"><input type="checkbox" id="optHidden"> Hide Linecheck from screenshots, recordings and screen sharing (Zoom, Meet) <span class="opt-note">On by default; also in the menu-bar icon</span></label>
+    <label class="opt"><input type="checkbox" id="optWordHighlight"> Highlight the active word inside the current sentence <span class="opt-note">Toggle anytime with W</span></label>
+    <label class="opt"><input type="checkbox" id="optMirrorX"> Mirror horizontally for teleprompter glass <span class="opt-note">Toggle anytime with X</span></label>
+    <label class="opt"><input type="checkbox" id="optFlipY"> Flip vertically for inverted teleprompter rigs <span class="opt-note">Toggle anytime with V (combine with Mirror for 180&deg;)</span></label>
     <label class="opt"><input type="checkbox" id="optVerify"> Double-check coverage against the full recording after each session <span class="opt-note">Audio is deleted after checking unless Keep session audio is on</span></label>
     <label class="opt"><input type="checkbox" id="optKeepAudio"> Keep session audio <span class="opt-note">Off by default: consult audio is patient data</span></label>
     <label class="opt"><input type="checkbox" id="optDiagnostics"> Save diagnostic replay <span class="opt-note">Off by default: keeps script and recognized speech locally until manually deleted</span></label>
@@ -147,11 +172,49 @@ let mainSentenceItemIdx = []; // tracker sentence_index -> items index
 let otherSpeaking = false;     // call audio: the patient is talking
 let liveCue = null;            // 'pause' when the tracker reached a PAUSE point
 let turnEnded = false;         // the patient just finished answering at a pause
+let lastMicSignal = 0;        // last timestamp with non-silent mic input
+let micSilent = false;        // true when >4s of total silence in live mode
+let micWatchTimer = null;
 let idx = 0;
+let curWordIdx = null;   // 0-based active word inside current sentence (when aligned)
+let curWordSentEl = null; // DOM element currently showing word highlight
 let state = 'idle';      // idle | loaded | starting | run | pause | wait | done
 let speed = 150;
 let fontSize = 34;
 let hlMode = 'soft';   // 'soft' | 'glow' | 'off'  (press M to cycle)
+let wordHighlight = false;
+let mirrorX = false;
+let flipY = false;
+function applyDisplayModes(){
+  if(els.tp){
+    els.tp.classList.toggle('word-hl', wordHighlight);
+    els.tp.classList.toggle('mirror-x', mirrorX);
+    els.tp.classList.toggle('flip-y', flipY);
+  }
+  const g = $('readline');
+  if(g) g.classList.toggle('mirror-x', mirrorX);
+  const wEl = $('optWordHighlight'); if(wEl) wEl.checked = wordHighlight;
+  const xEl = $('optMirrorX'); if(xEl) xEl.checked = mirrorX;
+  const yEl = $('optFlipY'); if(yEl) yEl.checked = flipY;
+  placeReadline();
+  if(state==='loaded') requestAnimationFrame(snapToCurrent);
+}
+function toggleWordHighlight(){
+  wordHighlight = !wordHighlight;
+  applyDisplayModes();
+  paintWordHighlight();
+  persistSettings();
+}
+function toggleMirrorX(){
+  mirrorX = !mirrorX;
+  applyDisplayModes();
+  persistSettings();
+}
+function toggleFlipY(){
+  flipY = !flipY;
+  applyDisplayModes();
+  persistSettings();
+}
 function cycleHl(){
   hlMode = hlMode==='soft' ? 'glow' : hlMode==='glow' ? 'off' : 'soft';
   if(els.tp) els.tp.dataset.hl = hlMode;
@@ -170,8 +233,10 @@ const els = {};
 function initRefs(){
   ['err','nav','empty','tp','startBar','status','dot','audioViz','stLabel','stCurText',
    'progFill','positionProgress','scriptSummary','stWords','stTime','speedVal','speedSlider','fontVal',
-   'doneOverlay','doneCard','helpOverlay','helpCard','recentsContainer','pinBtn',
-   'btnOpen','btnPaste','btnStart','btnClose','btnFontDown','btnFontUp','btnHelp','btnEnd','btnPause'
+   'doneOverlay','doneCard','editorOverlay','editorCard','editorArea','editorMeta',
+   'helpOverlay','helpCard','recentsContainer','pinBtn',
+   'btnOpen','btnPaste','btnStart','btnEdit','btnClose','btnFontDown','btnFontUp','btnHelp','btnEnd','btnPause',
+   'btnEditorClear','btnEditorCancel','btnEditorSave'
   ].forEach(id=>{els[id]=$(id)});
 }
 
@@ -181,7 +246,14 @@ document.addEventListener('DOMContentLoaded', ()=>{
   els.btnOpen.addEventListener('click', openFile);
   els.btnPaste.addEventListener('click', pasteScript);
   els.btnStart.addEventListener('click', startSession);
+  els.btnEdit.addEventListener('click', openEditor);
   els.btnClose.addEventListener('click', resetAll);
+  els.btnEditorClear.addEventListener('click', ()=>{ els.editorArea.value=''; updateEditorMeta(); els.editorArea.focus(); });
+  els.btnEditorCancel.addEventListener('click', closeEditor);
+  els.btnEditorSave.addEventListener('click', saveEditor);
+  els.editorOverlay.addEventListener('click', closeEditor);
+  els.editorCard.addEventListener('click', e=>e.stopPropagation());
+  els.editorArea.addEventListener('input', updateEditorMeta);
   els.btnFontDown.addEventListener('click', ()=>setFont(-2));
   els.btnFontUp.addEventListener('click', ()=>setFont(2));
   els.btnHelp.addEventListener('click', toggleHelp);
@@ -322,6 +394,51 @@ function updateScriptSummary(){
   if(!script) return;
   const minutes = Math.max(1, Math.ceil(script.word_count/speed));
   els.scriptSummary.textContent = script.title+' · '+script.sections.length+' sections · '+script.word_count+' words · about '+minutes+' min at '+speed+' wpm (excluding pauses)';
+}
+
+// ── Inline script editor + reading-time estimate ──
+function formatReadEstimate(words){
+  if(!words) return 'No words yet';
+  const wpm = Math.max(80, speed || 150);
+  const secs = Math.max(5, Math.ceil((words / wpm) * 12) * 5);
+  const mins = Math.floor(secs / 60), rem = secs % 60;
+  const parts = [];
+  if(mins) parts.push(mins + ' min');
+  if(rem) parts.push(rem + ' sec');
+  return words + (words === 1 ? ' word' : ' words') + ' \u00B7 ~' + parts.join(' ');
+}
+function estimateEditorWords(raw){
+  // Strip optional YAML frontmatter and blockquote directive prefixes for an accurate spoken word estimate.
+  const body = raw.replace(/^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/, '');
+  const spoken = body.split('\n').filter(l=>!/^\s*(#|>>|>\s*(PAUSE|BRANCH)\s*:)/i.test(l)).join(' ');
+  const m = spoken.match(/\S+/g);
+  return m ? m.length : 0;
+}
+function updateEditorMeta(){
+  if(els.editorMeta) els.editorMeta.textContent = formatReadEstimate(estimateEditorWords(els.editorArea.value));
+}
+let editorReturnFocus = null;
+function openEditor(){
+  if(!canReplaceScript()) return;
+  editorReturnFocus = document.activeElement;
+  els.editorArea.value = script?.source || '';
+  updateEditorMeta();
+  show('editorOverlay');
+  els.editorArea.focus();
+}
+function closeEditor(){
+  hide('editorOverlay');
+  if(editorReturnFocus?.isConnected) editorReturnFocus.focus();
+}
+async function saveEditor(){
+  if(!canReplaceScript()) return;
+  const txt = els.editorArea.value.trim();
+  if(!txt){ showErr('Script is empty'); return; }
+  try{
+    const d = await invoke('parse_script_text', { text: txt });
+    closeEditor();
+    loadScript(d);
+  }catch(e){ showErr('Script parse failed: ' + String(e)); }
 }
 
 // ── Session lifecycle ──
@@ -475,8 +592,9 @@ async function startAppleSpeech(){
       const {text} = event.payload;
       if(state!=='run') return;
       if(!text || text.length < 5) return;
+      lastMicSignal = Date.now();
+      if(micSilent){ micSilent = false; updateSt(); }
 
-      // Speech events indicate recognition activity, not measured mic volume.
       els.audioViz.classList.add('active');
       clearTimeout(speechActivityTimer);
       speechActivityTimer=setTimeout(()=>els.audioViz.classList.remove('active'), 700);
@@ -486,6 +604,26 @@ async function startAppleSpeech(){
 
       // Position is now driven by the Rust tracker via 'track-update' (below);
       // this listener only powers the visualizer and the "hearing" status.
+    })) return;
+
+    // Live RMS level from the Swift speech helper drives the visualizer and
+    // detects a muted or wrong input device.
+    if(!await subscribe('mic-level', (event)=>{
+      const rms = typeof event.payload === 'number' ? event.payload : 0;
+      if(rms > 0.002){
+        lastMicSignal = Date.now();
+        if(micSilent){ micSilent = false; updateSt(); }
+      }
+      const viz = els.audioViz;
+      if(viz){
+        const scaled = Math.min(1, Math.sqrt(rms) * 3.2);
+        viz.querySelectorAll('.bar').forEach((bar, i)=>{
+          const shape = 0.55 + 0.45 * Math.sin(Date.now()/90 + i*1.1);
+          const h = scaled > 0.04 ? Math.max(3, Math.round(scaled * shape * 20)) : 2;
+          bar.style.height = h + 'px';
+          bar.style.background = micSilent ? 'var(--amber)' : 'var(--green)';
+        });
+      }
     })) return;
 
     // Drive the highlight from the canonical Rust tracker (replaces the old
@@ -505,8 +643,14 @@ async function startAppleSpeech(){
       if(itemIdx > idx || (u.relocated && itemIdx !== idx)){
         if(u.relocated) resumeFollow();
         idx = itemIdx;
+        curWordIdx = typeof u.word_index === 'number' ? u.word_index : null;
         trackSection();
         highlight();
+      } else if(itemIdx === idx && typeof u.word_index === 'number'){
+        if(u.relocated || curWordIdx === null || u.word_index >= curWordIdx){
+          curWordIdx = u.word_index;
+          paintWordHighlight();
+        }
       }
       const cue = u.state === 'pause' ? 'pause' : null;
       if(cue !== liveCue){ liveCue = cue; turnEnded = false; updateSt(); }
@@ -533,6 +677,14 @@ async function startAppleSpeech(){
     await invoke('start_speech');
     if(epoch!==speechEpoch) return;
     speechStarting=false;
+    lastMicSignal = Date.now();
+    micSilent = false;
+    clearInterval(micWatchTimer);
+    micWatchTimer = setInterval(()=>{
+      if(!audioMode || speechStarting || state!=='run') return;
+      const silentNow = Date.now() - lastMicSignal > 4000;
+      if(silentNow !== micSilent){ micSilent = silentNow; updateSt(); }
+    }, 500);
     updateSt();
 
   }catch(e){
@@ -552,6 +704,7 @@ function stopAppleSpeech({strict=false}={}){
   speechEpoch++;
   speechListeners.splice(0).forEach(off=>off());
   clearTimeout(speechActivityTimer);
+  clearInterval(micWatchTimer); micWatchTimer = null; micSilent = false;
   els.audioViz.classList.remove('active');
   otherSpeaking = false; liveCue = null; turnEnded = false;
   audioMode=false; speechStarting=false;
@@ -703,6 +856,7 @@ async function endSession(){
 // where the speaker says they are (the "I'm here" override).
 function syncTracker(){
   leaveBranch(); noteScript();
+  curWordIdx = null; paintWordHighlight();
   // A pause/branch cue belongs to where the tracker was; the reader just moved.
   if(liveCue){ liveCue = null; turnEnded = false; updateSt(); }
   if(!audioMode) return;
@@ -745,6 +899,17 @@ function buildNav(){
   });
 }
 
+function appendSentenceWords(sp, text){
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  words.forEach((w, wi)=>{
+    const ws = document.createElement('span');
+    ws.className = 'w';
+    ws.dataset.w = wi;
+    ws.textContent = w + ' ';
+    sp.appendChild(ws);
+  });
+}
+
 // ── Build teleprompter ──
 function buildTP(){
   const tp=els.tp;
@@ -753,7 +918,7 @@ function buildTP(){
   // Timeline index of every rendered step, in the same order the Rust
   // ScriptTracker flattens the script (section, sentence, pause, branch, each
   // option's sentences), so a track-update's timeline_index finds its element.
-  let t=0, bi=0; branchCur=null;
+  let t=0, bi=0; branchCur=null; curWordIdx=null; curWordSentEl=null;
 
   script.sections.forEach((sec,si)=>{
     const hd=document.createElement('div');
@@ -769,7 +934,7 @@ function buildTP(){
         el.sentences.forEach(s=>{
           const sp=document.createElement('span');
           sp.className='s'; sp.dataset.i=sentenceIndex; sp.dataset.t=t++;
-          sp.textContent=s.text+' ';
+          appendSentenceWords(sp, s.text);
           blk.appendChild(sp);
           sentenceIndex++;
         });
@@ -818,7 +983,8 @@ function buildTP(){
           body.id='branch-'+branchIdx+'-'+oi;
           opt.sentences.forEach(s=>{
             const sp=document.createElement('span');
-            sp.className='s up'; sp.dataset.t=t++; sp.textContent=s.text+' ';
+            sp.className='s up'; sp.dataset.t=t++;
+            appendSentenceWords(sp, s.text);
             body.appendChild(sp);
           });
           c.appendChild(body);
@@ -826,6 +992,22 @@ function buildTP(){
         tp.appendChild(c);
       }
     });
+  });
+}
+
+function paintWordHighlight(){
+  if(curWordSentEl){
+    curWordSentEl.querySelectorAll('.w.w-past,.w.w-cur').forEach(w=>w.classList.remove('w-past','w-cur'));
+    curWordSentEl = null;
+  }
+  if(!wordHighlight || curWordIdx === null) return;
+  const active = branchCur || els.tp.querySelector('.s[data-i="'+idx+'"]');
+  if(!active) return;
+  curWordSentEl = active;
+  active.querySelectorAll('.w[data-w]').forEach(w=>{
+    const wi = +w.dataset.w;
+    if(wi < curWordIdx) w.classList.add('w-past');
+    else if(wi === curWordIdx) w.classList.add('w-cur');
   });
 }
 
@@ -847,6 +1029,8 @@ function highlight(){
     const i=+el.dataset.i;
     el.style.opacity = i===idx?'1': i<idx?'.25':'.65';
   });
+
+  paintWordHighlight();
 
   // Show current sentence text in status bar for feedback
   if(els.stCurText && items[idx]) els.stCurText.textContent = items[idx].text.substring(0,50);
@@ -898,7 +1082,13 @@ function followBranch(u){
     s.classList.remove('past','cur','up');
     if(s===el){ s.classList.add('cur'); seen=true; } else s.classList.add(seen?'up':'past');
   });
+  const sameLine = branchCur === el;
   branchCur = el;
+  if(typeof u.word_index === 'number'){
+    if(!sameLine || curWordIdx === null || u.word_index >= curWordIdx) curWordIdx = u.word_index;
+  } else if(!sameLine){
+    curWordIdx = null;
+  }
   highlight();
 }
 function leaveBranch(){
@@ -907,6 +1097,7 @@ function leaveBranch(){
     s.classList.remove('cur','up'); s.classList.add('past');
   });
   branchCur = null;
+  curWordIdx = null;
 }
 
 // ── Eased follow scroll ──
@@ -937,14 +1128,17 @@ function moveCol(d){
   applyCol(); persistSettings();
 }
 function eyeY(){ const tp=els.tp; return tp.getBoundingClientRect().top + tp.clientHeight*eyeLine; }
-// The cue arrow sits in the left margin of the text column, pointing at the
-// middle of the line held on the reading line.
+// The cue arrow sits in the left margin of the text column (or right margin
+// when mirrored), pointing at the middle of the line held on the reading line.
 function placeReadline(){
   const g=$('readline'), col=els.tp.querySelector('.text-block');
-  const cur=document.querySelector('[data-i="'+idx+'"]');
+  const cur=branchCur || document.querySelector('[data-i="'+idx+'"]');
   const half=(cur && cur.getClientRects()[0]) ? cur.getClientRects()[0].height/2 : 18;
   g.style.top = (eyeY()+half)+'px';
-  if(col) g.style.left = (col.getBoundingClientRect().left - 22)+'px';
+  if(col){
+    const r = col.getBoundingClientRect();
+    g.style.left = (mirrorX ? r.right + 12 : r.left - 22)+'px';
+  }
   // The top fade ends just above the reading line, so the line being read is
   // never faded however high it's set.
   els.tp.style.setProperty('--fade', Math.max(2, eyeLine*100 - 6)+'%');
@@ -958,8 +1152,11 @@ window.addEventListener('resize', ()=>{ placeReadline(); if(state==='loaded') sn
 // Jump (no easing) so the current line sits on the reading line -- used before
 // a session starts, where the follow loop isn't running.
 function snapToCurrent(){
-  const cur = document.querySelector('[data-i="'+idx+'"]');
-  if(cur) els.tp.scrollTop += cur.getBoundingClientRect().top - eyeY();
+  const cur = branchCur || document.querySelector('[data-i="'+idx+'"]');
+  if(cur){
+    const delta = cur.getBoundingClientRect().top - eyeY();
+    els.tp.scrollTop += flipY ? -delta : delta;
+  }
 }
 // The guide line is a setup aid: shown before a session starts (with the hint)
 // and briefly while adjusting mid-read, never across the text while reading.
@@ -983,7 +1180,7 @@ function scrollFollow(){
     const targetY=eyeY();
     const delta=curRect.top - targetY;          // current line vs the read-line
     if(Math.abs(delta) > 0.5){
-      tp.scrollTop += delta * (reducedMotion()?1:0.14);
+      tp.scrollTop += (flipY ? -delta : delta) * (reducedMotion()?1:0.14);
     }
   }
   scrollRAF=requestAnimationFrame(scrollFollow);
@@ -1024,6 +1221,7 @@ function updateSt(){
       if(speechStarting){ d.classList.add('wait'); l.textContent='Starting microphone…'; break; }
       if(audioMode && otherSpeaking){ d.classList.add('wait'); l.textContent='Patient speaking\u2026'; break; }
       if(audioMode && liveCue==='pause'){ d.classList.add('wait'); l.textContent=turnEnded?'Patient finished \u2014 continue':'Pause \u2014 let the patient respond'; break; }
+      if(audioMode && micSilent){ d.classList.add('wait'); l.textContent='No mic signal (check input)'; break; }
       d.classList.add('go'); l.textContent=audioMode?'Listening · voice tracking':'Timer mode · no speech tracking'; break;
     case 'pause': d.classList.add('stop'); l.textContent=audioMode?'Paused · microphone still active':'Paused · timer mode'; break;
     case 'wait': d.classList.add('wait'); l.textContent='Waiting for response\u2026'; break;
@@ -1078,7 +1276,8 @@ function toggleHelp(){
 }
 
 function updateModalInert(){
-  const modal=els.helpOverlay.classList.contains('show')?els.helpOverlay:
+  const modal=els.editorOverlay.classList.contains('show')?els.editorOverlay:
+    els.helpOverlay.classList.contains('show')?els.helpOverlay:
     els.doneOverlay.classList.contains('show')?els.doneOverlay:null;
   Array.from(document.body.children).forEach(el=>{ if(el.tagName!=='SCRIPT') el.inert=!!modal&&el!==modal; });
 }
@@ -1106,8 +1305,8 @@ function showErr(msg){
 function hideErr(){els.err.classList.remove('show')}
 
 // ── Utilities ──
-function show(id){const e=els[id];e.classList.add('show');e.classList.remove('hide');if(id==='helpOverlay'||id==='doneOverlay')updateModalInert()}
-function hide(id){const e=els[id];e.classList.remove('show');e.classList.add('hide');if(id==='helpOverlay'||id==='doneOverlay')updateModalInert()}
+function show(id){const e=els[id];e.classList.add('show');e.classList.remove('hide');if(id==='helpOverlay'||id==='doneOverlay'||id==='editorOverlay')updateModalInert()}
+function hide(id){const e=els[id];e.classList.remove('show');e.classList.add('hide');if(id==='helpOverlay'||id==='doneOverlay'||id==='editorOverlay')updateModalInert()}
 function fmt(sec){const m=Math.floor(sec/60),s=sec%60;return m+':'+String(s).padStart(2,'0')}
 
 // ── Settings persistence ──
@@ -1126,6 +1325,10 @@ async function restoreSettings(){
     applyCol();
     hlMode = s.highlight_mode || 'soft';
     if(els.tp) els.tp.dataset.hl = hlMode;
+    wordHighlight = !!s.word_highlight;
+    mirrorX = !!s.mirror_x;
+    flipY = !!s.flip_y;
+    applyDisplayModes();
   }catch(e){}
 }
 
@@ -1139,6 +1342,9 @@ async function persistSettings(){
     current.highlight_mode = hlMode;
     current.eye_line = eyeLine;
     current.col_width = colWidth;
+    current.word_highlight = wordHighlight;
+    current.mirror_x = mirrorX;
+    current.flip_y = flipY;
     await invoke('save_settings', { settings: current });
   }catch(e){}
 }
@@ -1225,6 +1431,12 @@ async function bindSessionOptions(){
       }catch(e){ showErr('Couldn\u2019t save option: '+e); }
     });
   });
+  const wOpt = $('optWordHighlight');
+  if(wOpt) wOpt.addEventListener('change', ()=>{ wordHighlight = wOpt.checked; applyDisplayModes(); paintWordHighlight(); persistSettings(); });
+  const xOpt = $('optMirrorX');
+  if(xOpt) xOpt.addEventListener('change', ()=>{ mirrorX = xOpt.checked; applyDisplayModes(); persistSettings(); });
+  const yOpt = $('optFlipY');
+  if(yOpt) yOpt.addEventListener('change', ()=>{ flipY = yOpt.checked; applyDisplayModes(); persistSettings(); });
 }
 bindSessionOptions();
 
@@ -1254,6 +1466,12 @@ $('updateBtn').addEventListener('click', async ()=>{
 
 // ── Keyboard ──
 document.addEventListener('keydown', e=>{
+  if(els.editorOverlay.classList.contains('show')){
+    if(e.key==='Escape'){ e.preventDefault(); closeEditor(); }
+    else if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){ e.preventDefault(); saveEditor(); }
+    else trapDialogTab(e,els.editorOverlay);
+    return;
+  }
   if(els.helpOverlay.classList.contains('show')){
     if(e.key==='Escape'){e.preventDefault();toggleHelp();}
     else trapDialogTab(e,els.helpOverlay);
@@ -1276,12 +1494,18 @@ document.addEventListener('keydown', e=>{
   if(e.repeat&&[' ','Escape'].includes(e.key)) return;
   switch(e.key){
     case ' ':e.preventDefault();if(script)toggle();break;
-    case 'ArrowDown':e.preventDefault();if(script&&['loaded','run','pause','wait'].includes(state)){
+    case 'ArrowDown':case 'ArrowRight':case 'PageDown':e.preventDefault();if(script&&['loaded','run','pause','wait'].includes(state)){
       advance(); if(state==='run'&&!audioMode)startScroll();
     }break;
-    case 'ArrowUp':e.preventDefault();if(script&&['loaded','run','pause','wait'].includes(state)){
+    case 'ArrowUp':case 'ArrowLeft':case 'PageUp':e.preventDefault();if(script&&['loaded','run','pause','wait'].includes(state)){
       retreat(); if(state==='run'&&!audioMode)startScroll();
     }break;
+    case 'Home':e.preventDefault();if(script&&['loaded','run','pause','wait'].includes(state)){
+      jumpTo(0); if(state==='run'&&!audioMode)startScroll();
+    }break;
+    case 'e':case 'E':
+      if(canReplaceScript()){ e.preventDefault(); openEditor(); }
+      break;
     case 'Escape':
       if(state==='run'||state==='pause'||state==='wait') endSession();
       break;
@@ -1293,6 +1517,9 @@ document.addEventListener('keydown', e=>{
     case '[':moveEyeLine(-0.03);break;
     case ']':moveEyeLine(0.03);break;
     case 'm':case 'M':cycleHl();break;
+    case 'w':case 'W':toggleWordHighlight();break;
+    case 'x':case 'X':toggleMirrorX();break;
+    case 'v':case 'V':toggleFlipY();break;
     default:
       if(/^[1-9]$/.test(e.key)&&script&&['loaded','run','pause','wait'].includes(state)){
         const n=Number(e.key);

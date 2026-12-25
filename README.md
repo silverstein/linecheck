@@ -116,7 +116,11 @@ The engine lives in `prompter-core`, a pure Rust crate with no platform dependen
 | `[` / `]` | Move the reading line up / down |
 | `,` / `.` | Narrower / wider text column |
 | `+` / `-` | Font size |
-| Up / Down | Previous / next sentence |
+| `W` | Toggle word-level highlight inside the current sentence |
+| `X` / `V` | Mirror horizontally / flip vertically (for teleprompter glass) |
+| `E` | Edit script inline (before starting a session) |
+| Up / Down / Left / Right / PgUp / PgDn | Previous / next sentence (supports clickers & pedals) |
+| Home | Jump to top |
 | Click a line | Make it the current line |
 | 1–9 | Jump to section |
 | Tab / Enter | Choose a branch answer by hand |

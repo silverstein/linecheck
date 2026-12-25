@@ -376,9 +376,27 @@ if let path = recordPath {
     }
 }
 let recordQueue = DispatchQueue(label: "linecheck.record")
+var lastLevelEmit: CFAbsoluteTime = 0
+var peakRms: Float = 0
 
 inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
     request.append(buffer)
+    // Emit live mic RMS (~10 Hz) so the UI can drive the level meter and warn
+    // if the wrong/muted microphone is selected.
+    let frameLen = Int(buffer.frameLength)
+    if frameLen > 0, let ch = buffer.floatChannelData?[0] {
+        var sum: Float = 0
+        for i in 0..<frameLen { sum += ch[i] * ch[i] }
+        let rms = (sum / Float(frameLen)).squareRoot()
+        if rms > peakRms { peakRms = rms }
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastLevelEmit >= 0.10 {
+            lastLevelEmit = now
+            let level = min(1.0, peakRms)
+            peakRms = 0
+            emit(["level": level])
+        }
+    }
     guard let conv = converter else { return }
     let ratio = recordFormat.sampleRate / buffer.format.sampleRate
     let cap = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16

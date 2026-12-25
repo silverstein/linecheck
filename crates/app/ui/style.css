@@ -101,6 +101,18 @@
   .tp[data-hl="off"] .s.cur{color:#d4d4d8}
   .tp[data-hl="off"] .s.past{color:#a1a1aa;opacity:1}
 
+  /* Optional word-level highlight inside the active sentence (W key). */
+  .s .w{transition:color .12s ease}
+  .tp.word-hl .s.cur .w.w-past{color:rgba(250,250,250,.55)}
+  .tp.word-hl .s.cur .w.w-cur{color:var(--green)}
+
+  /* Mirror / Flip vertical for beam-splitter teleprompter glass (X / V). */
+  .tp.mirror-x{transform:scaleX(-1)}
+  .tp.flip-y{transform:scaleY(-1);
+    -webkit-mask-image:linear-gradient(to top,transparent 0,#000 var(--fade,15%),#000 72%,transparent 100%);
+    mask-image:linear-gradient(to top,transparent 0,#000 var(--fade,15%),#000 72%,transparent 100%)}
+  .tp.mirror-x.flip-y{transform:scale(-1,-1)}
+
   /* Fixed reading line: a faint anchor at ~38% so the eye has a home. */
   /* Room below the last line so it can still scroll up to the reading line.
      Content, not padding: padding can't shrink, so it pushed the status bar off. */
@@ -111,6 +123,7 @@
   .readline{position:fixed;width:0;height:0;pointer-events:none;z-index:5;display:none;
     border-left:10px solid var(--green);border-top:7px solid transparent;border-bottom:7px solid transparent;
     transform:translateY(-50%);transition:opacity .3s}
+  .readline.mirror-x{border-left:none;border-right:10px solid var(--green)}
   .readline.show,.readline.dim,.readline.flash{display:block}
   .readline.dim{opacity:.35}
   .readline.flash{opacity:1}
@@ -226,6 +239,16 @@
   .help{position:fixed;inset:0;background:rgba(0,0,0,.82);display:none;align-items:center;justify-content:center;z-index:60}
   .help.show{display:flex}
   .help-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:28px;max-width:440px;width:90%;max-height:92vh;overflow-y:auto}
+
+  /* ── Inline script editor modal ── */
+  .editor-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:24px;max-width:680px;width:92%;max-height:90vh;display:flex;flex-direction:column;gap:12px}
+  .editor-head,.editor-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .editor-head h3{font-size:15px;font-weight:600;margin:0}
+  .editor-area{width:100%;height:48vh;min-height:220px;resize:vertical;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:14px;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;-webkit-user-select:text;user-select:text}
+  .editor-area:focus{outline:1px solid var(--green);border-color:var(--green)}
+  .editor-meta{font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
+  .editor-actions{display:flex;gap:8px;align-items:center}
+  .start-meta{font-size:11px;color:var(--text-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
   .help-card h3{margin-bottom:18px;font-size:15px;font-weight:600}
   .dialog-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
   .dialog-heading h2{font-size:18px}

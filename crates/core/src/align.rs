@@ -29,6 +29,9 @@ pub struct AlignResult {
     pub matched: bool,
     /// Best matching position (sentence index in the flat list).
     pub position: usize,
+    /// 0-based display-word index within `position` (whitespace-delimited),
+    /// when a match was found.
+    pub word_index: Option<usize>,
     /// Confidence score (0.0–1.0): match density along the aligned path.
     pub confidence: f32,
     /// Whether the speaker appears to be ad-libbing (no match found).
@@ -92,6 +95,7 @@ struct SearchHit {
     score: f32,
     end_word: usize,
     sentence: usize,
+    word_index: usize,
     confidence: f32,
     matched: bool,
     matched_words: usize,
@@ -107,6 +111,8 @@ pub struct GlobalHit {
     /// Reference word the alignment ends on (strictly increases as the reader
     /// keeps reading in the same region).
     pub end_word: usize,
+    /// 0-based display-word index within `sentence`.
+    pub word_index: usize,
     /// Matched words on the aligned path.
     pub matched_words: usize,
     /// Match density along the aligned path (0.0-1.0).
@@ -119,10 +125,12 @@ pub struct GlobalHit {
 
 /// Tracks the speaker's position in the script via word-level text alignment.
 pub struct AlignmentEngine {
-    /// Flat list of normalized reference words.
+    /// Flat list of normalized spoken reference words.
     words: Vec<String>,
     /// Sentence index for each reference word.
     word_sentence: Vec<usize>,
+    /// 0-based display-word index within its sentence for each reference word.
+    word_in_sentence: Vec<usize>,
     /// First reference-word index of each sentence (for cursor mapping).
     sentence_first_word: Vec<usize>,
     /// Number of sentences (some may contribute zero words).
@@ -140,18 +148,23 @@ impl AlignmentEngine {
     pub fn new(sentences: Vec<String>) -> Self {
         let mut words = Vec::new();
         let mut word_sentence = Vec::new();
+        let mut word_in_sentence = Vec::new();
         let mut sentence_first_word = Vec::with_capacity(sentences.len());
         for (si, s) in sentences.iter().enumerate() {
             sentence_first_word.push(words.len());
-            for w in normalize(s).split_whitespace() {
-                words.push(w.to_string());
-                word_sentence.push(si);
+            for (display_idx, raw_tok) in s.split_whitespace().enumerate() {
+                for w in spoken_tokens_from_word(raw_tok) {
+                    words.push(w);
+                    word_sentence.push(si);
+                    word_in_sentence.push(display_idx);
+                }
             }
         }
         Self {
             sentence_count: sentences.len(),
             words,
             word_sentence,
+            word_in_sentence,
             sentence_first_word,
             cursor_word: 0,
             window_radius: 15, // Search ±15 sentences (~30 sentence window)
@@ -212,8 +225,8 @@ impl AlignmentEngine {
         if self.words.is_empty() || lo > hi || hi >= self.sentence_count {
             return None;
         }
-        let norm = normalize(recognized);
-        let q: Vec<&str> = norm.split_whitespace().collect();
+        let q_owned = normalize_spoken(recognized);
+        let q: Vec<&str> = q_owned.iter().map(String::as_str).collect();
         if q.len() < 2 {
             // Need at least a two-word run to align reliably.
             return None;
@@ -245,11 +258,19 @@ impl AlignmentEngine {
         let mut best_pl = 0usize;
 
         for i in 1..=m {
+            let filler = is_filler(q[i - 1]);
             for j in 1..=n {
+                let rw = word_weight(&r[j - 1]);
                 let sim = word_sim(q[i - 1], &r[j - 1]);
                 let is_match = sim >= WORD_MATCH;
-                let diag = h[i - 1][j - 1] + if is_match { sim } else { MISMATCH_PENALTY };
-                let up = h[i - 1][j] + GAP_PENALTY; // extra spoken word (insertion)
+                let diag = h[i - 1][j - 1]
+                    + if is_match {
+                        sim * rw
+                    } else {
+                        MISMATCH_PENALTY
+                    };
+                // Extra spoken filler ("um", "uh") does not break a reading run.
+                let up = h[i - 1][j] + if filler { 0.0 } else { GAP_PENALTY };
                 let left = h[i][j - 1] + GAP_PENALTY; // skipped ref word (deletion)
 
                 // Local alignment: a running score never drops below zero (a bad
@@ -265,7 +286,7 @@ impl AlignmentEngine {
                 if up > score {
                     score = up;
                     count = mc[i - 1][j];
-                    plen = pl[i - 1][j] + 1;
+                    plen = pl[i - 1][j] + usize::from(!filler);
                 }
                 if left > score {
                     score = left;
@@ -282,7 +303,7 @@ impl AlignmentEngine {
                         let joined: String = q[i - k..i].concat();
                         let ms = word_sim(&joined, &r[j - 1]);
                         if ms >= WORD_MATCH {
-                            let cand = h[i - k][j - 1] + ms;
+                            let cand = h[i - k][j - 1] + ms * rw;
                             if cand > score {
                                 score = cand;
                                 count = mc[i - k][j - 1] + 1;
@@ -336,6 +357,7 @@ impl AlignmentEngine {
                 score: 0.0,
                 end_word: self.cursor_word,
                 sentence: self.position(),
+                word_index: self.word_in_sentence.get(self.cursor_word).copied().unwrap_or(0),
                 confidence: 0.0,
                 matched: false,
                 matched_words: 0,
@@ -343,6 +365,7 @@ impl AlignmentEngine {
         }
         let end_word = r_start + best_j - 1;
         let sentence = self.word_sentence[end_word];
+        let word_index = self.word_in_sentence[end_word];
         // Confidence = match density along the aligned path (1.0 = every step
         // was a matched word; lower when the run needed gaps to bridge).
         let confidence = (best_mc as f32 / best_pl as f32).clamp(0.0, 1.0);
@@ -351,6 +374,7 @@ impl AlignmentEngine {
             score: best,
             end_word,
             sentence,
+            word_index,
             confidence,
             matched,
             matched_words: best_mc,
@@ -389,6 +413,7 @@ impl AlignmentEngine {
         Some(GlobalHit {
             sentence: hit.sentence,
             end_word: hit.end_word,
+            word_index: hit.word_index,
             matched_words: hit.matched_words,
             confidence: hit.confidence,
             ambiguous,
@@ -406,6 +431,7 @@ impl AlignmentEngine {
         Some(GlobalHit {
             sentence: hit.sentence,
             end_word: hit.end_word,
+            word_index: hit.word_index,
             matched_words: hit.matched_words,
             confidence: hit.confidence,
             ambiguous: false,
@@ -426,6 +452,7 @@ impl AlignmentEngine {
             return AlignResult {
                 matched: false,
                 position: self.position(),
+                word_index: None,
                 confidence: 0.0,
                 ad_libbing: self.miss_count > 5,
             };
@@ -440,6 +467,7 @@ impl AlignmentEngine {
             AlignResult {
                 matched: true,
                 position: hit.sentence,
+                word_index: Some(hit.word_index),
                 confidence: hit.confidence,
                 ad_libbing: false,
             }
@@ -448,6 +476,7 @@ impl AlignmentEngine {
             AlignResult {
                 matched: false,
                 position: self.position(),
+                word_index: None,
                 confidence: hit.confidence,
                 ad_libbing: self.miss_count > 5,
             }
@@ -464,18 +493,21 @@ impl AlignmentEngine {
             Some(hit) if hit.matched => AlignResult {
                 matched: true,
                 position: hit.sentence,
+                word_index: Some(hit.word_index),
                 confidence: hit.confidence,
                 ad_libbing: false,
             },
             Some(hit) => AlignResult {
                 matched: false,
                 position: self.position(),
+                word_index: None,
                 confidence: hit.confidence,
                 ad_libbing: self.miss_count > 5,
             },
             None => AlignResult {
                 matched: false,
                 position: self.position(),
+                word_index: None,
                 confidence: 0.0,
                 ad_libbing: self.miss_count > 5,
             },
@@ -483,12 +515,176 @@ impl AlignmentEngine {
     }
 }
 
-/// Per-word similarity for alignment. Exact (normalized) words score 1.0; short
-/// words (<=3 chars) match ONLY exactly, to avoid "the"~"she" style bigram
-/// coincidences; longer words fuzzy-match via character-bigram Dice so ASR
-/// errors and plurals still align.
+/// Canonical key for common English homophones so ASR spellings that sound
+/// identical ("to"/"too"/"two", "there"/"their", "for"/"four") match even when
+/// they are too short for fuzzy/phonetic matching.
+fn homophone_key(word: &str) -> &str {
+    match word {
+        "to" | "too" | "two" => "to",
+        "for" | "four" | "fore" => "for",
+        "there" | "their" => "there",
+        "one" | "won" => "one",
+        "eight" | "ate" => "eight",
+        "zero" | "oh" | "o" => "zero",
+        "by" | "buy" | "bye" => "by",
+        "hear" | "here" => "hear",
+        "know" | "no" => "know",
+        "knew" | "new" => "knew",
+        "right" | "write" | "rite" => "right",
+        "see" | "sea" => "see",
+        "be" | "bee" => "be",
+        "our" | "hour" => "our",
+        "weather" | "whether" => "weather",
+        "where" | "wear" | "ware" => "where",
+        "which" | "witch" => "which",
+        "whole" | "hole" => "whole",
+        "week" | "weak" => "week",
+        "wait" | "weight" => "wait",
+        "way" | "weigh" => "way",
+        "would" | "wood" => "would",
+        "threw" | "through" => "threw",
+        "then" | "than" => "then",
+        "peace" | "piece" => "peace",
+        "plain" | "plane" => "plain",
+        "principal" | "principle" => "principal",
+        "break" | "brake" => "break",
+        "son" | "sun" => "son",
+        "some" | "sum" => "some",
+        "sale" | "sail" => "sale",
+        "scene" | "seen" => "scene",
+        "site" | "sight" | "cite" => "site",
+        "steal" | "steel" => "steal",
+        "tail" | "tale" => "tail",
+        "waste" | "waist" => "waste",
+        "meet" | "meat" => "meet",
+        "made" | "maid" => "made",
+        "male" | "mail" => "male",
+        "main" | "mane" => "main",
+        "pair" | "pear" | "pare" => "pair",
+        "passed" | "past" => "passed",
+        "role" | "roll" => "role",
+        "root" | "route" => "root",
+        "affect" | "effect" => "affect",
+        "accept" | "except" => "accept",
+        "cell" | "sell" => "cell",
+        "cent" | "sent" | "scent" => "cent",
+        "dear" | "deer" => "dear",
+        "fair" | "fare" => "fair",
+        "flour" | "flower" => "flour",
+        "great" | "grate" => "great",
+        "heard" | "herd" => "heard",
+        "higher" | "hire" => "higher",
+        "knight" | "night" => "knight",
+        "lead" | "led" => "lead",
+        "lessen" | "lesson" => "lessen",
+        "loan" | "lone" => "loan",
+        "none" | "nun" => "none",
+        "allowed" | "aloud" => "allowed",
+        "bare" | "bear" => "bare",
+        "board" | "bored" => "board",
+        "capital" | "capitol" => "capital",
+        "complement" | "compliment" => "complement",
+        "course" | "coarse" => "course",
+        "council" | "counsel" => "council",
+        "die" | "dye" => "die",
+        "find" | "fined" => "find",
+        "guessed" | "guest" => "guessed",
+        "key" | "quay" => "key",
+        "need" | "knead" => "need",
+        "not" | "knot" => "not",
+        "pause" | "paws" => "pause",
+        "poor" | "pour" => "poor",
+        "real" | "reel" => "real",
+        "sweet" | "suite" => "sweet",
+        "stationary" | "stationery" => "stationary",
+        "time" | "thyme" => "time",
+        "toe" | "tow" => "toe",
+        "wholly" | "holy" => "wholly",
+        "ok" | "okay" => "ok",
+        _ => word,
+    }
+}
+
+/// Spoken hesitation fillers ignored during alignment so saying "um" mid-line
+/// does not break a matching run.
+fn is_filler(word: &str) -> bool {
+    matches!(
+        word,
+        "um" | "uh" | "uhm" | "er" | "erm" | "ah" | "hm" | "hmm" | "mm"
+    )
+}
+
+/// High-frequency function words count half as much as content words so
+/// coincidental overlap on "and / the / to / you" never outweighs real
+/// domain vocabulary.
+fn word_weight(word: &str) -> f32 {
+    if is_filler(word)
+        || matches!(
+            word,
+            "a" | "an"
+                | "and"
+                | "are"
+                | "as"
+                | "at"
+                | "be"
+                | "but"
+                | "by"
+                | "do"
+                | "for"
+                | "from"
+                | "had"
+                | "has"
+                | "have"
+                | "he"
+                | "her"
+                | "his"
+                | "i"
+                | "if"
+                | "in"
+                | "is"
+                | "it"
+                | "its"
+                | "me"
+                | "my"
+                | "no"
+                | "not"
+                | "of"
+                | "on"
+                | "or"
+                | "our"
+                | "she"
+                | "so"
+                | "that"
+                | "the"
+                | "their"
+                | "them"
+                | "then"
+                | "there"
+                | "they"
+                | "this"
+                | "to"
+                | "was"
+                | "we"
+                | "were"
+                | "what"
+                | "will"
+                | "with"
+                | "you"
+                | "your"
+        )
+    {
+        0.5
+    } else {
+        1.0
+    }
+}
+
+/// Per-word similarity for alignment. Exact (normalized) words and homophones
+/// score 1.0; short words (<=3 chars) otherwise match ONLY exactly, to avoid
+/// "the"~"she" style bigram coincidences; longer words fuzzy-match via
+/// character-bigram Dice so ASR errors and plurals still align.
 pub(crate) fn word_sim(a: &str, b: &str) -> f32 {
-    if a == b {
+    if a == b || homophone_key(a) == homophone_key(b) {
         return 1.0;
     }
     // Numbers and digit-bearing units/identifiers must agree exactly. Fuzzy
@@ -611,6 +807,311 @@ pub(crate) fn normalize(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Expand text into canonical spoken words for alignment: numbers, decimals,
+/// currencies, percentages, ordinals, years, and common abbreviations/dosage
+/// units ("20 mg" -> ["twenty", "milligrams"], "$10.50" -> ["ten", "dollars",
+/// "fifty", "cents"], "Dr." -> ["doctor"]). Both the script and ASR text pass
+/// through this so written and spoken forms align identically.
+pub(crate) fn normalize_spoken(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .flat_map(spoken_tokens_from_word)
+        .collect()
+}
+
+fn spoken_tokens_from_word(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim_matches(|c: char| {
+        !c.is_alphanumeric() && !matches!(c, '$' | '£' | '€' | '%' | '&')
+    });
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed == "&" {
+        return vec!["and".to_string()];
+    }
+
+    // Check for leading currency symbol and trailing percent sign.
+    let mut chars = trimmed.chars();
+    let currency = match chars.next() {
+        Some('$') => Some("dollars"),
+        Some('£') => Some("pounds"),
+        Some('€') => Some("euros"),
+        _ => None,
+    };
+    let rest = if currency.is_some() {
+        chars.as_str()
+    } else {
+        trimmed
+    };
+    let (rest, has_percent) = match rest.strip_suffix('%') {
+        Some(r) => (r, true),
+        None => (rest, false),
+    };
+
+    // Fast path: pure numeric (with optional commas, decimal, ordinal/decade suffix, or attached unit like "20mg").
+    if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        if let Some(expanded) = expand_numeric_token(rest, currency, has_percent) {
+            return expanded;
+        }
+    }
+
+    // General text token: split on non-alphanumeric (matching `normalize`) and
+    // expand common spoken abbreviations and dosage units.
+    let mut out = Vec::new();
+    for part in rest
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty())
+    {
+        let lower = part.to_ascii_lowercase();
+        if lower.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            if let Some(expanded) = expand_numeric_token(&lower, None, false) {
+                out.extend(expanded);
+                continue;
+            }
+        }
+        out.push(expand_abbreviation(&lower).to_string());
+    }
+    if has_percent {
+        out.push("percent".to_string());
+    }
+    if let Some(curr) = currency {
+        out.push(curr.to_string());
+    }
+    out
+}
+
+fn expand_abbreviation(word: &str) -> &str {
+    match word {
+        "dr" => "doctor",
+        "mr" => "mister",
+        "mrs" => "missus",
+        "vs" => "versus",
+        "mg" => "milligrams",
+        "mcg" => "micrograms",
+        "ml" => "milliliters",
+        _ => word,
+    }
+}
+
+fn expand_numeric_token(
+    token: &str,
+    currency: Option<&str>,
+    has_percent: bool,
+) -> Option<Vec<String>> {
+    // Parse: digits (with commas), optional ".digits", optional trailing letters.
+    let bytes = token.as_bytes();
+    let mut i = 0;
+    let mut whole_digits = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            whole_digits.push(b as char);
+            i += 1;
+        } else if b == b',' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if whole_digits.is_empty() {
+        return None;
+    }
+
+    let mut dec_digits = String::new();
+    if i < bytes.len() && bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()
+    {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            dec_digits.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+
+    let suffix = token[i..].to_ascii_lowercase();
+    // Only accept clean suffixes (empty, ordinal, decade 's', or known dosage units).
+    let is_ordinal = matches!(suffix.as_str(), "st" | "nd" | "rd" | "th");
+    let is_plural = suffix == "s";
+    let unit_suffix = match suffix.as_str() {
+        "mg" => Some("milligrams"),
+        "mcg" => Some("micrograms"),
+        "ml" => Some("milliliters"),
+        "g" => Some("grams"),
+        "kg" => Some("kilograms"),
+        "lb" | "lbs" => Some("pounds"),
+        "oz" => Some("ounces"),
+        "min" | "mins" => Some("minutes"),
+        "hr" | "hrs" => Some("hours"),
+        _ => None,
+    };
+    if !suffix.is_empty() && !is_ordinal && !is_plural && unit_suffix.is_none() {
+        return None;
+    }
+
+    // Very long numbers or leading-zero codes (e.g. "007", "05"): digit-by-digit.
+    if whole_digits.len() > 12 || (whole_digits.len() > 1 && whole_digits.starts_with('0')) {
+        let mut out: Vec<String> = whole_digits
+            .chars()
+            .map(|c| digit_word(c).to_string())
+            .collect();
+        if let Some(u) = unit_suffix {
+            out.push(u.to_string());
+        }
+        return Some(out);
+    }
+
+    let n: u64 = whole_digits.parse().ok()?;
+    let mut out = if dec_digits.is_empty()
+        && currency.is_none()
+        && !has_percent
+        && unit_suffix.is_none()
+        && !is_ordinal
+        && ((1900..=1999).contains(&n) || (2010..=2099).contains(&n))
+    {
+        // Spoken year: "1999" -> "nineteen ninety nine", "2026" -> "twenty twenty six".
+        let hi = n / 100;
+        let lo = n % 100;
+        let mut v = cardinal(hi);
+        if lo == 0 {
+            v.push("hundred".to_string());
+        } else if lo < 10 {
+            v.push("oh".to_string());
+            v.extend(cardinal(lo));
+        } else {
+            v.extend(cardinal(lo));
+        }
+        v
+    } else {
+        cardinal(n)
+    };
+
+    if !dec_digits.is_empty() {
+        if let Some(curr) = currency {
+            out.push(curr.to_string());
+            if dec_digits.len() == 2 {
+                if let Ok(cents) = dec_digits.parse::<u64>() {
+                    if cents > 0 {
+                        out.extend(cardinal(cents));
+                        out.push("cents".to_string());
+                    }
+                }
+            } else {
+                out.push("point".to_string());
+                out.extend(dec_digits.chars().map(|c| digit_word(c).to_string()));
+            }
+            return Some(out);
+        }
+        out.push("point".to_string());
+        out.extend(dec_digits.chars().map(|c| digit_word(c).to_string()));
+    } else if is_ordinal {
+        if let Some(last) = out.last_mut() {
+            *last = to_ordinal(last);
+        }
+    } else if is_plural {
+        if let Some(last) = out.last_mut() {
+            *last = to_plural(last);
+        }
+    }
+
+    if has_percent {
+        out.push("percent".to_string());
+    }
+    if let Some(curr) = currency {
+        out.push(curr.to_string());
+    }
+    if let Some(u) = unit_suffix {
+        out.push(u.to_string());
+    }
+    Some(out)
+}
+
+fn digit_word(c: char) -> &'static str {
+    match c {
+        '0' => "zero",
+        '1' => "one",
+        '2' => "two",
+        '3' => "three",
+        '4' => "four",
+        '5' => "five",
+        '6' => "six",
+        '7' => "seven",
+        '8' => "eight",
+        '9' => "nine",
+        _ => "",
+    }
+}
+
+fn cardinal(n: u64) -> Vec<String> {
+    const ONES: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 10] = [
+        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    for (size, name) in [
+        (1_000_000_000u64, "billion"),
+        (1_000_000, "million"),
+        (1_000, "thousand"),
+        (100, "hundred"),
+    ] {
+        if n >= size {
+            let mut out = cardinal(n / size);
+            out.push(name.to_string());
+            if !n.is_multiple_of(size) {
+                out.extend(cardinal(n % size));
+            }
+            return out;
+        }
+    }
+    if n < 20 {
+        return vec![ONES[n as usize].to_string()];
+    }
+    let mut out = vec![TENS[(n / 10) as usize].to_string()];
+    if !n.is_multiple_of(10) {
+        out.push(ONES[(n % 10) as usize].to_string());
+    }
+    out
+}
+
+fn to_ordinal(word: &str) -> String {
+    match word {
+        "one" => "first".to_string(),
+        "two" => "second".to_string(),
+        "three" => "third".to_string(),
+        "five" => "fifth".to_string(),
+        "eight" => "eighth".to_string(),
+        "nine" => "ninth".to_string(),
+        "twelve" => "twelfth".to_string(),
+        w if w.ends_with('y') => format!("{}ieth", &w[..w.len() - 1]),
+        w => format!("{w}th"),
+    }
+}
+
+fn to_plural(word: &str) -> String {
+    if let Some(stem) = word.strip_suffix('y') {
+        format!("{stem}ies")
+    } else {
+        format!("{word}s")
+    }
 }
 
 /// Extract character bigrams from text.
@@ -954,5 +1455,58 @@ mod tests {
         let g = eng.locate_global(text).expect("global hit");
         assert_eq!(g.sentence, 33);
         assert!(g.matched_words >= 6);
+    }
+
+    #[test]
+    fn spoken_numbers_dosages_and_currencies_align() {
+        let sentences = vec![
+            "Take 20mg of lisinopril once daily with water.".into(),
+            "Your copay drops from $45.50 to $10, saving 78% on your 1st refill in 2026.".into(),
+            "Dr. Smith recommends 2.5 ml before bed.".into(),
+        ];
+        let mut eng = AlignmentEngine::new(sentences);
+
+        let r0 = eng.align("take twenty milligrams of lisinopril once daily");
+        assert!(r0.matched, "dosage should align");
+        assert_eq!(r0.position, 0);
+        assert_eq!(r0.word_index, Some(5)); // "daily" is index 5 (0:Take 1:20mg 2:of 3:lisinopril 4:once 5:daily)
+
+        let r1 = eng.align(
+            "your copay drops from forty five dollars fifty cents to ten dollars saving seventy eight percent on your first refill in twenty twenty six",
+        );
+        assert!(r1.matched, "currency, percent, ordinal, and year should align");
+        assert_eq!(r1.position, 1);
+
+        let r2 = eng.align("doctor smith recommends two point five milliliters before bed");
+        assert!(r2.matched, "abbreviation and decimal dosage should align");
+        assert_eq!(r2.position, 2);
+    }
+
+    #[test]
+    fn homophones_and_fillers_do_not_break_alignment() {
+        let sentences = vec![
+            "We need to wait two weeks before we see their results.".into(),
+            "That gives us a clear picture.".into(),
+        ];
+        let eng = AlignmentEngine::new(sentences);
+        let r = eng.peek("we need um too weight to weak before we sea there results");
+        assert!(r.matched, "homophones and fillers should still align cleanly");
+        assert_eq!(r.position, 0);
+        assert_eq!(r.word_index, Some(10)); // "results." is display token 10
+    }
+
+    #[test]
+    fn word_index_tracks_progress_within_sentence() {
+        let sentences = vec![
+            "Hello Jane thanks for meeting with me today about your prescriptions.".into(),
+        ];
+        let eng = AlignmentEngine::new(sentences);
+        let r1 = eng.peek("hello jane thanks for");
+        assert!(r1.matched);
+        assert_eq!(r1.word_index, Some(3));
+
+        let r2 = eng.peek("thanks for meeting with me today");
+        assert!(r2.matched);
+        assert_eq!(r2.word_index, Some(7));
     }
 }

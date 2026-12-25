@@ -14,7 +14,7 @@
 //! word with no partner is an insertion (patient speech, small talk, ad-libs).
 //! Insertions are cheap because a consult is full of them; omissions cost more.
 
-use crate::align::{normalize, word_sim};
+use crate::align::{normalize_spoken, word_sim};
 use std::collections::HashMap;
 
 /// Per-word match bar (same as the live aligner).
@@ -112,19 +112,19 @@ pub fn try_realign(
     let mut word_sentence: Vec<usize> = Vec::new();
     let mut sentence_len = vec![0usize; sentences.len()];
     for (si, s) in sentences.iter().enumerate() {
-        for w in normalize(s).split_whitespace() {
+        for w in normalize_spoken(s) {
             if w.len() > MAX_WORD_BYTES {
                 return Err(RealignmentError {
                     limit: "word length",
                 });
             }
-            script.push(w.to_string());
+            script.push(w);
             word_sentence.push(si);
             sentence_len[si] += 1;
         }
     }
-    let spoken_norm = normalize(transcript);
-    let spoken: Vec<&str> = spoken_norm.split_whitespace().collect();
+    let spoken_owned = normalize_spoken(transcript);
+    let spoken: Vec<&str> = spoken_owned.iter().map(String::as_str).collect();
     if spoken.iter().any(|word| word.len() > MAX_WORD_BYTES) {
         return Err(RealignmentError {
             limit: "word length",

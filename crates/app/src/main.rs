@@ -239,6 +239,7 @@ struct TrackingState(Mutex<Option<TrackingSession>>);
 struct TrackEvent {
     sentence_index: usize,
     timeline_index: usize,
+    word_index: Option<usize>,
     committed: bool,
     matched: bool,
     state: String,
@@ -270,6 +271,7 @@ fn track_event(u: &TrackUpdate) -> TrackEvent {
     TrackEvent {
         sentence_index: u.sentence_index,
         timeline_index: u.timeline_index,
+        word_index: u.word_index,
         committed: u.committed,
         matched: u.matched,
         state: state.to_string(),
@@ -843,6 +845,12 @@ async fn start_speech(app: tauri::AppHandle) -> Result<String, String> {
                 continue;
             }
 
+            // Live microphone RMS level (0.0-1.0) for the visualizer & silent-mic check.
+            if let Some(level) = val.get("level").and_then(|l| l.as_f64()) {
+                let _ = app.emit("mic-level", level as f32);
+                continue;
+            }
+
             // Other party (call audio) started / finished speaking.
             if let Some(other) = val.get("other").and_then(|o| o.as_bool()) {
                 OTHER_SPEAKING.store(other, Ordering::SeqCst);
@@ -1066,6 +1074,15 @@ struct Settings {
     /// reader doesn't visibly scan side to side on camera.
     #[serde(default = "default_col_width")]
     col_width: u32,
+    /// Highlight the active word inside the current sentence while tracking.
+    #[serde(default)]
+    word_highlight: bool,
+    /// Mirror the teleprompter horizontally (for beam-splitter glass rigs).
+    #[serde(default)]
+    mirror_x: bool,
+    /// Flip the teleprompter vertically (for inverted teleprompter rigs).
+    #[serde(default)]
+    flip_y: bool,
 }
 
 fn default_eye_line() -> f32 {
